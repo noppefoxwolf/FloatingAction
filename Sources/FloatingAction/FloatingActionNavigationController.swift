@@ -11,11 +11,13 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
     private var activeButton: ActiveButton?
     private var buttonsByIdentifier: [String: FloatingActionButton] = [:]
     private weak var currentFloatingItem: FloatingItem?
+    private weak var pendingInteractiveItem: FloatingItem?
 
     /// Controls whether this navigation controller displays its floating action button.
     open var showsFloatingAction = true {
         didSet {
             guard oldValue != showsFloatingAction, let currentFloatingItem else { return }
+            guard pendingInteractiveItem == nil else { return }
             render(currentFloatingItem)
         }
     }
@@ -73,8 +75,14 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
     }
 
     private func updateIfCurrent(_ item: FloatingItem) {
-        guard currentFloatingItem === item else { return }
+        guard currentFloatingItem === item, pendingInteractiveItem == nil else { return }
         render(item)
+    }
+
+    private func bindCurrentItem(_ item: FloatingItem?) {
+        currentFloatingItem?.changeObserver = nil
+        currentFloatingItem = item
+        item?.changeObserver = self
     }
 
     private func setCurrentItem(to viewController: UIViewController) {
@@ -82,9 +90,8 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
     }
 
     private func setCurrentItem(_ item: FloatingItem, animated: Bool = false) {
-        currentFloatingItem?.changeObserver = nil
-        currentFloatingItem = item
-        item.changeObserver = self
+        pendingInteractiveItem = nil
+        bindCurrentItem(item)
         render(item, animated: animated)
     }
 
@@ -92,10 +99,14 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
         _ item: FloatingItem,
         alongside coordinator: UIViewControllerTransitionCoordinator
     ) {
-        currentFloatingItem?.changeObserver = nil
-        currentFloatingItem = item
-        item.changeObserver = self
-        render(item, alongside: coordinator)
+        if coordinator.isInteractive {
+            renderInteractively(item, alongside: coordinator)
+        } else {
+            let sourceFloatingItem = currentFloatingItem
+            pendingInteractiveItem = nil
+            bindCurrentItem(item)
+            render(item, from: sourceFloatingItem, alongside: coordinator)
+        }
     }
 
     private func render(_ item: FloatingItem, animated: Bool = false) {
@@ -142,7 +153,89 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
         }
     }
 
-    private func render(_ item: FloatingItem, alongside coordinator: UIViewControllerTransitionCoordinator) {
+    private func renderInteractively(
+        _ item: FloatingItem,
+        alongside coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        pendingInteractiveItem = item
+        let sourceActiveButton = activeButton
+        let sourceButton = sourceActiveButton?.button
+        let keepsSameItem = showsFloatingAction
+            && item.trailingItem != nil
+            && sourceActiveButton?.item === item.trailingItem
+
+        if !keepsSameItem, let sourceButton {
+            sourceButton.isUserInteractionEnabled = false
+        }
+
+        coordinator.notifyWhenInteractionChanges { [weak self] context in
+            guard let self, self.pendingInteractiveItem === item, !context.isCancelled else { return }
+            self.pendingInteractiveItem = nil
+            self.bindCurrentItem(item)
+            self.render(item, animated: true)
+        }
+
+        let animation: ((UIViewControllerTransitionCoordinatorContext) -> Void)?
+        if !keepsSameItem, let sourceButton {
+            animation = { _ in
+                sourceButton.alpha = 0
+                sourceButton.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+            }
+        } else {
+            animation = nil
+        }
+
+        let didSchedule = coordinator.animateAlongsideTransition(
+            in: containerView,
+            animation: animation,
+            completion: { [weak self, weak sourceButton] context in
+                guard let self else { return }
+                let wasPendingForThisTransition = self.pendingInteractiveItem === item
+                if wasPendingForThisTransition {
+                    self.pendingInteractiveItem = nil
+                }
+                if context.isCancelled {
+                    if let sourceButton {
+                        if self.showsFloatingAction {
+                            sourceButton.alpha = 1
+                            sourceButton.transform = .identity
+                            sourceButton.isUserInteractionEnabled = true
+                            self.activeButton = sourceActiveButton
+                            if let identifier = sourceActiveButton?.item.identifier {
+                                self.buttonsByIdentifier[identifier] = sourceButton
+                            }
+                        } else {
+                            sourceButton.removeFromSuperview()
+                            if self.activeButton?.button === sourceButton {
+                                self.activeButton = nil
+                            }
+                        }
+                    } else if let currentFloatingItem = self.currentFloatingItem {
+                        self.render(currentFloatingItem, animated: false)
+                    }
+                } else {
+                    if wasPendingForThisTransition {
+                        self.bindCurrentItem(item)
+                        self.render(item, animated: false)
+                    } else if let sourceButton, self.activeButton?.button !== sourceButton {
+                        sourceButton.removeFromSuperview()
+                    }
+                }
+            }
+        )
+
+        if !didSchedule {
+            pendingInteractiveItem = nil
+            bindCurrentItem(item)
+            render(item, animated: false)
+        }
+    }
+
+    private func render(
+        _ item: FloatingItem,
+        from sourceFloatingItem: FloatingItem?,
+        alongside coordinator: UIViewControllerTransitionCoordinator
+    ) {
         let sourceActiveButton = activeButton
         let sourceButton = sourceActiveButton?.button
 
@@ -150,23 +243,28 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
             activeButton = nil
             guard let sourceButton else { return }
             sourceButton.isUserInteractionEnabled = false
-            let didSchedule = coordinator.animate(alongsideTransition: { _ in
-                sourceButton.alpha = 0
-                sourceButton.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
-            }, completion: { [weak self, weak sourceButton] context in
-                guard let self, let sourceButton else { return }
-                if context.isCancelled {
-                    sourceButton.alpha = 1
-                    sourceButton.transform = .identity
-                    sourceButton.isUserInteractionEnabled = true
-                    self.activeButton = sourceActiveButton
-                    if let identifier = sourceActiveButton?.item.identifier {
-                        self.buttonsByIdentifier[identifier] = sourceButton
+            let didSchedule = coordinator.animateAlongsideTransition(
+                in: containerView,
+                animation: { _ in
+                    sourceButton.alpha = 0
+                    sourceButton.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+                },
+                completion: { [weak self, weak sourceButton, weak sourceFloatingItem] context in
+                    guard let self, let sourceButton else { return }
+                    if context.isCancelled {
+                        self.bindCurrentItem(sourceFloatingItem)
+                        sourceButton.alpha = 1
+                        sourceButton.transform = .identity
+                        sourceButton.isUserInteractionEnabled = true
+                        self.activeButton = sourceActiveButton
+                        if let identifier = sourceActiveButton?.item.identifier {
+                            self.buttonsByIdentifier[identifier] = sourceButton
+                        }
+                    } else if self.activeButton?.button !== sourceButton {
+                        sourceButton.removeFromSuperview()
                     }
-                } else if self.activeButton?.button !== sourceButton {
-                    sourceButton.removeFromSuperview()
                 }
-            })
+            )
             if !didSchedule {
                 sourceButton.removeFromSuperview()
             }
@@ -178,34 +276,48 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
             button.alpha = 0
             button.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
         }
-        button.isUserInteractionEnabled = true
         activeButton = ActiveButton(button: button, item: destinationItem)
 
-        guard sourceButton !== button else { return }
+        guard sourceButton !== button else {
+            button.isUserInteractionEnabled = true
+            return
+        }
+        button.isUserInteractionEnabled = false
         sourceButton?.isUserInteractionEnabled = false
-        let didSchedule = coordinator.animate(alongsideTransition: { _ in
-            button.alpha = 1
-            button.transform = .identity
-            sourceButton?.alpha = 0
-            sourceButton?.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
-        }, completion: { [weak self, weak sourceButton] context in
-            guard let self else { return }
-            if context.isCancelled {
-                sourceButton?.alpha = 1
-                sourceButton?.transform = .identity
-                sourceButton?.isUserInteractionEnabled = true
-                button.removeFromSuperview()
-                self.activeButton = sourceActiveButton
-                if let sourceButton, let identifier = sourceActiveButton?.item.identifier {
-                    self.buttonsByIdentifier[identifier] = sourceButton
+        let didSchedule = coordinator.animateAlongsideTransition(
+            in: containerView,
+            animation: { _ in
+                button.alpha = 1
+                button.transform = .identity
+                sourceButton?.alpha = 0
+                sourceButton?.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+            },
+            completion: { [weak self, weak sourceButton, weak sourceFloatingItem] context in
+                guard let self else { return }
+                if context.isCancelled {
+                    self.bindCurrentItem(sourceFloatingItem)
+                    sourceButton?.alpha = 1
+                    sourceButton?.transform = .identity
+                    sourceButton?.isUserInteractionEnabled = true
+                    button.removeFromSuperview()
+                    self.activeButton = sourceActiveButton
+                    if let sourceButton, let identifier = sourceActiveButton?.item.identifier {
+                        self.buttonsByIdentifier[identifier] = sourceButton
+                    }
+                } else {
+                    if self.activeButton?.button === button {
+                        button.isUserInteractionEnabled = true
+                    }
+                    if let sourceButton, self.activeButton?.button !== sourceButton {
+                        sourceButton.removeFromSuperview()
+                    }
                 }
-            } else if let sourceButton, self.activeButton?.button !== sourceButton {
-                sourceButton.removeFromSuperview()
             }
-        })
+        )
         if !didSchedule {
             button.alpha = 1
             button.transform = .identity
+            button.isUserInteractionEnabled = true
             sourceButton?.removeFromSuperview()
         }
     }
