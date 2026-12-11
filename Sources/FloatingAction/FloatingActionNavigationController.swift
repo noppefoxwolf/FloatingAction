@@ -16,7 +16,6 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
     open var showsFloatingAction = true {
         didSet {
             guard oldValue != showsFloatingAction, let currentFloatingItem else { return }
-            guard transitionCoordinator?.isInteractive != true else { return }
             render(currentFloatingItem)
         }
     }
@@ -74,7 +73,7 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
     }
 
     private func updateIfCurrent(_ item: FloatingItem) {
-        guard currentFloatingItem === item, transitionCoordinator?.isInteractive != true else { return }
+        guard currentFloatingItem === item else { return }
         render(item)
     }
 
@@ -97,13 +96,9 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
         _ item: FloatingItem,
         alongside coordinator: UIViewControllerTransitionCoordinator
     ) {
-        if coordinator.isInteractive {
-            renderInteractively(item, alongside: coordinator)
-        } else {
-            let sourceFloatingItem = currentFloatingItem
-            bindCurrentItem(item)
-            render(item, from: sourceFloatingItem, alongside: coordinator)
-        }
+        let sourceFloatingItem = currentFloatingItem
+        bindCurrentItem(item)
+        render(item, from: sourceFloatingItem, alongside: coordinator)
     }
 
     private func render(_ item: FloatingItem, animated: Bool = false) {
@@ -150,72 +145,6 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
         }
     }
 
-    private func renderInteractively(
-        _ item: FloatingItem,
-        alongside coordinator: UIViewControllerTransitionCoordinator
-    ) {
-        let sourceActiveButton = activeButton
-        let sourceButton = sourceActiveButton?.button
-        let keepsSameItem = showsFloatingAction
-            && item.trailingItem != nil
-            && sourceActiveButton?.item === item.trailingItem
-
-        if !keepsSameItem, let sourceButton {
-            sourceButton.isUserInteractionEnabled = false
-        }
-
-        coordinator.notifyWhenInteractionChanges { [weak self] context in
-            guard let self, !context.isCancelled else { return }
-            self.setCurrentItem(item, animated: true)
-        }
-
-        let animation: ((UIViewControllerTransitionCoordinatorContext) -> Void)?
-        if !keepsSameItem, let sourceButton {
-            animation = { _ in
-                sourceButton.alpha = 0
-                sourceButton.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
-            }
-        } else {
-            animation = nil
-        }
-
-        let didSchedule = coordinator.animateAlongsideTransition(
-            in: containerView,
-            animation: animation,
-            completion: { [weak self, weak sourceButton] context in
-                guard let self else { return }
-                if context.isCancelled {
-                    if let sourceButton {
-                        if self.showsFloatingAction {
-                            sourceButton.alpha = 1
-                            sourceButton.transform = .identity
-                            sourceButton.isUserInteractionEnabled = true
-                            self.activeButton = sourceActiveButton
-                            if let identifier = sourceActiveButton?.item.identifier {
-                                self.buttonsByIdentifier[identifier] = sourceButton
-                            }
-                        } else {
-                            sourceButton.removeFromSuperview()
-                            if self.activeButton?.button === sourceButton {
-                                self.activeButton = nil
-                            }
-                        }
-                    } else if let currentFloatingItem = self.currentFloatingItem {
-                        self.render(currentFloatingItem, animated: false)
-                    }
-                } else if self.currentFloatingItem !== item {
-                    self.setCurrentItem(item, animated: false)
-                } else if let sourceButton, self.activeButton?.button !== sourceButton {
-                    sourceButton.removeFromSuperview()
-                }
-            }
-        )
-
-        if !didSchedule {
-            setCurrentItem(item, animated: false)
-        }
-    }
-
     private func render(
         _ item: FloatingItem,
         from sourceFloatingItem: FloatingItem?,
@@ -226,32 +155,36 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
 
         guard showsFloatingAction, let destinationItem = item.trailingItem else {
             activeButton = nil
-            guard let sourceButton else { return }
-            sourceButton.isUserInteractionEnabled = false
+            sourceButton?.isUserInteractionEnabled = false
+            let animation: ((UIViewControllerTransitionCoordinatorContext) -> Void)? = sourceButton.map { button in
+                { _ in
+                    button.alpha = 0
+                    button.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+                }
+            }
             let didSchedule = coordinator.animateAlongsideTransition(
                 in: containerView,
-                animation: { _ in
-                    sourceButton.alpha = 0
-                    sourceButton.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
-                },
+                animation: animation,
                 completion: { [weak self, weak sourceButton, weak sourceFloatingItem] context in
-                    guard let self, let sourceButton else { return }
+                    guard let self else { return }
                     if context.isCancelled {
                         self.bindCurrentItem(sourceFloatingItem)
-                        sourceButton.alpha = 1
-                        sourceButton.transform = .identity
-                        sourceButton.isUserInteractionEnabled = true
-                        self.activeButton = sourceActiveButton
-                        if let identifier = sourceActiveButton?.item.identifier {
-                            self.buttonsByIdentifier[identifier] = sourceButton
+                        if let sourceButton {
+                            sourceButton.alpha = 1
+                            sourceButton.transform = .identity
+                            sourceButton.isUserInteractionEnabled = true
+                            self.activeButton = sourceActiveButton
+                            if let identifier = sourceActiveButton?.item.identifier {
+                                self.buttonsByIdentifier[identifier] = sourceButton
+                            }
                         }
-                    } else if self.activeButton?.button !== sourceButton {
+                    } else if let sourceButton, self.activeButton?.button !== sourceButton {
                         sourceButton.removeFromSuperview()
                     }
                 }
             )
             if !didSchedule {
-                sourceButton.removeFromSuperview()
+                sourceButton?.removeFromSuperview()
             }
             return
         }
