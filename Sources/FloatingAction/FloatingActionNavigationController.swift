@@ -11,13 +11,12 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
     private var activeButton: ActiveButton?
     private var buttonsByIdentifier: [String: FloatingActionButton] = [:]
     private weak var currentFloatingItem: FloatingItem?
-    private weak var pendingInteractiveItem: FloatingItem?
 
     /// Controls whether this navigation controller displays its floating action button.
     open var showsFloatingAction = true {
         didSet {
             guard oldValue != showsFloatingAction, let currentFloatingItem else { return }
-            guard pendingInteractiveItem == nil else { return }
+            guard transitionCoordinator?.isInteractive != true else { return }
             render(currentFloatingItem)
         }
     }
@@ -75,7 +74,7 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
     }
 
     private func updateIfCurrent(_ item: FloatingItem) {
-        guard currentFloatingItem === item, pendingInteractiveItem == nil else { return }
+        guard currentFloatingItem === item, transitionCoordinator?.isInteractive != true else { return }
         render(item)
     }
 
@@ -90,7 +89,6 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
     }
 
     private func setCurrentItem(_ item: FloatingItem, animated: Bool = false) {
-        pendingInteractiveItem = nil
         bindCurrentItem(item)
         render(item, animated: animated)
     }
@@ -103,7 +101,6 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
             renderInteractively(item, alongside: coordinator)
         } else {
             let sourceFloatingItem = currentFloatingItem
-            pendingInteractiveItem = nil
             bindCurrentItem(item)
             render(item, from: sourceFloatingItem, alongside: coordinator)
         }
@@ -157,7 +154,6 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
         _ item: FloatingItem,
         alongside coordinator: UIViewControllerTransitionCoordinator
     ) {
-        pendingInteractiveItem = item
         let sourceActiveButton = activeButton
         let sourceButton = sourceActiveButton?.button
         let keepsSameItem = showsFloatingAction
@@ -169,10 +165,8 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
         }
 
         coordinator.notifyWhenInteractionChanges { [weak self] context in
-            guard let self, self.pendingInteractiveItem === item, !context.isCancelled else { return }
-            self.pendingInteractiveItem = nil
-            self.bindCurrentItem(item)
-            self.render(item, animated: true)
+            guard let self, !context.isCancelled else { return }
+            self.setCurrentItem(item, animated: true)
         }
 
         let animation: ((UIViewControllerTransitionCoordinatorContext) -> Void)?
@@ -190,10 +184,6 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
             animation: animation,
             completion: { [weak self, weak sourceButton] context in
                 guard let self else { return }
-                let wasPendingForThisTransition = self.pendingInteractiveItem === item
-                if wasPendingForThisTransition {
-                    self.pendingInteractiveItem = nil
-                }
                 if context.isCancelled {
                     if let sourceButton {
                         if self.showsFloatingAction {
@@ -213,21 +203,16 @@ open class FloatingActionNavigationController: UINavigationController, FloatingI
                     } else if let currentFloatingItem = self.currentFloatingItem {
                         self.render(currentFloatingItem, animated: false)
                     }
-                } else {
-                    if wasPendingForThisTransition {
-                        self.bindCurrentItem(item)
-                        self.render(item, animated: false)
-                    } else if let sourceButton, self.activeButton?.button !== sourceButton {
-                        sourceButton.removeFromSuperview()
-                    }
+                } else if self.currentFloatingItem !== item {
+                    self.setCurrentItem(item, animated: false)
+                } else if let sourceButton, self.activeButton?.button !== sourceButton {
+                    sourceButton.removeFromSuperview()
                 }
             }
         )
 
         if !didSchedule {
-            pendingInteractiveItem = nil
-            bindCurrentItem(item)
-            render(item, animated: false)
+            setCurrentItem(item, animated: false)
         }
     }
 
