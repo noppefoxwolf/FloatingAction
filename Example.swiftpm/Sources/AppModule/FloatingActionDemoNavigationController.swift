@@ -12,7 +12,17 @@ final class FloatingActionDemoTabBarController: UITabBarController {
             image: UIImage(systemName: "bolt.fill"),
             selectedImage: nil
         )
-        viewControllers = [splitViewController]
+
+        let interactivePopNavigationController = FloatingActionDemoNavigationController(
+            rootViewController: InteractivePopReproViewController()
+        )
+        interactivePopNavigationController.tabBarItem = UITabBarItem(
+            title: "Interactive Pop",
+            image: UIImage(systemName: "arrow.uturn.backward.circle"),
+            selectedImage: nil
+        )
+
+        viewControllers = [splitViewController, interactivePopNavigationController]
     }
 
     required init?(coder: NSCoder) {
