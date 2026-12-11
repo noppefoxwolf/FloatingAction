@@ -3,10 +3,11 @@ import UIKit
 
 @MainActor
 final class InteractivePopReproViewController: UIViewController {
+    private let statusLabel = UILabel()
+
     init() {
         super.init(nibName: nil, bundle: nil)
         title = "Interactive Pop"
-        configureFloatingItem()
     }
 
     required init?(coder: NSCoder) {
@@ -17,9 +18,17 @@ final class InteractivePopReproViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         configureContent()
+
+        if #available(iOS 27.1, tvOS 27.1, visionOS 27.1, *) {
+            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) {
+                [unowned self] (traitEnvironment: Self, _) in
+                updateAdaptiveComposeAction()
+            }
+        }
+        updateAdaptiveComposeAction()
     }
 
-    private func configureFloatingItem() {
+    private func updateAdaptiveComposeAction() {
         let composeAction = UIAction(
             title: "Compose",
             image: UIImage(systemName: "square.and.pencil")
@@ -28,15 +37,41 @@ final class InteractivePopReproViewController: UIViewController {
             composeAction,
             UIAction(title: "Drafts", image: UIImage(systemName: "doc.text")) { _ in }
         ])
-        let item = FloatingActionItem(
-            identifier: "interactive-pop-repro-compose",
-            tintColor: .systemBlue,
-            style: .prominent,
-            action: composeAction,
-            menu: menu
-        )
-        item.title = nil
-        floatingItem.trailingItem = item
+
+        let isVerticalToolbar: Bool
+        if #available(iOS 27.1, tvOS 27.1, visionOS 27.1, *) {
+            isVerticalToolbar = traitCollection.verticalBarEdge != .unspecified
+        } else {
+            isVerticalToolbar = false
+        }
+
+        if isVerticalToolbar {
+            floatingItem.trailingItem = nil
+            navigationItem.rightBarButtonItem = UIBarButtonItem(
+                image: composeAction.image,
+                primaryAction: composeAction,
+                menu: menu
+            )
+        } else {
+            let item = FloatingActionItem(
+                identifier: "interactive-pop-repro-compose",
+                tintColor: .systemBlue,
+                style: .prominent,
+                action: composeAction,
+                menu: menu
+            )
+            item.title = nil
+            floatingItem.trailingItem = item
+            navigationItem.rightBarButtonItem = nil
+        }
+
+        updateStatusLabel(isVerticalToolbar: isVerticalToolbar)
+    }
+
+    private func updateStatusLabel(isVerticalToolbar: Bool) {
+        statusLabel.text = isVerticalToolbar
+            ? "verticalBarEdge != .unspecified (FAB hidden, bar button shown)"
+            : "verticalBarEdge == .unspecified (FAB shown)"
     }
 
     private func configureContent() {
@@ -46,8 +81,13 @@ final class InteractivePopReproViewController: UIViewController {
         titleLabel.numberOfLines = 0
         titleLabel.font = .preferredFont(forTextStyle: .title3)
 
+        statusLabel.textAlignment = .center
+        statusLabel.numberOfLines = 0
+        statusLabel.font = .monospacedSystemFont(ofSize: 13, weight: .medium)
+        statusLabel.textColor = .secondaryLabel
+
         let detailLabel = UILabel()
-        detailLabel.text = "Push a screen where the floating action is hidden, then drag from the left edge and hold or cancel to check whether the floating action appears mid-gesture."
+        detailLabel.text = "Mirrors DAWN's adaptive compose action: hides the floating action when verticalBarEdge is active, then push a child screen and interactively pop back."
         detailLabel.textAlignment = .center
         detailLabel.numberOfLines = 0
         detailLabel.textColor = .secondaryLabel
@@ -74,6 +114,7 @@ final class InteractivePopReproViewController: UIViewController {
 
         let stack = UIStackView(arrangedSubviews: [
             titleLabel,
+            statusLabel,
             detailLabel,
             pushWithoutActionButton,
             pushHiddenItemButton
